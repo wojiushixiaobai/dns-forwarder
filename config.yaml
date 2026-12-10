@@ -1,0 +1,42 @@
+server:
+  listen: 0.0.0.0
+  port: 53
+  udp: true
+  tcp: false
+
+# mode: static, dhcp, or auto; DHCP reads /etc/resolv.conf every 60s.
+# Servers use udp:// or tcp:// and are queried in parallel.
+upstream:
+  mode: static
+  servers:
+    - udp://119.29.29
+    - udp://223.5.5.5
+    - udp://114.114.114.114
+  timeout: 2
+  retries: 1
+
+# TTL values and timeout are in seconds; stale entries remain usable for 30s.
+cache:
+  enabled: true
+  max_size: 10000
+  min_ttl: 60
+  max_ttl: 86400
+  negative_ttl: 60
+  serve_stale: false
+
+log_level: info
+log_file: /data/dns-forwarder/dns-forwarder.log
+
+forwards:
+  - file: forwards/forward.txt
+    servers:
+      - udp://8.8.8.8
+      - udp://8.8.4.4
+      - udp://1.1.1.1
+      - udp://1.0.0.1
+      - udp://9.9.9.9
+      - udp://208.67.222.222
+    address_family:
+      ipv6: false
+  # - file: forwards/ai.txt
+
