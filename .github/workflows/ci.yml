@@ -20,6 +20,8 @@ jobs:
       - run: go vet ./...
       - run: go test ./... -count=1
       - run: make linux
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-binaries
