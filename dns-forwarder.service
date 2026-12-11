@@ -5,12 +5,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+StandardError=journal
 # User=nonroot
 # Group=nonroot
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-WorkingDirectory=/data/dns-forwarder
-ExecStart=/data/dns-forwarder/dns-forwarder --config /data/dns-forwarder/config.yaml
+WorkingDirectory=/path/to/dns-forwarder
+ExecStart=/path/to/dns-forwarder/dns-forwarder --config /path/to/dns-forwarder/config.yaml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=3

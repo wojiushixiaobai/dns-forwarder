@@ -1,10 +1,9 @@
-package main
+package forwarder
 
 import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -19,17 +18,12 @@ func logLine(level, format string, args ...any) {
 func logInfo(format string, args ...any)  { logLine("INFO", format, args...) }
 func logError(format string, args ...any) { logLine("ERROR", format, args...) }
 
-// Log file changes require a restart; rotation uses copytruncate.
+// Log file changes require a restart.
 func setupLogFile(path string) error {
 	if path == "" {
 		return nil
 	}
-	if dir := filepath.Dir(path); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := openRotatingLog(path)
 	if err != nil {
 		return err
 	}

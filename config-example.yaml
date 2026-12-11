@@ -25,18 +25,21 @@ cache:
   serve_stale: false
 
 log_level: info
-log_file: /data/dns-forwarder/dns-forwarder.log
+log_file: logs/dns-forwarder.log
 
-forwards:
-  - file: forwards/forward.txt
-    servers:
-      - udp://8.8.8.8
-      - udp://8.8.4.4
-      - udp://1.1.1.1
-      - udp://1.0.0.1
-      - udp://9.9.9.9
-      - udp://208.67.222.222
-    address_family:
-      ipv6: false
-  # - file: forwards/ai.txt
-
+# forwards:
+#   - file: forwards/forward-example.txt
+#     servers:
+#       - udp://8.8.8.8
+#       - udp://8.8.4.4
+#       - udp://1.1.1.1
+#       - udp://1.0.0.1
+#       - udp://9.9.9.9
+#       - udp://208.67.222.222
+#     address_family:
+#       ipv6: false
+#   - file: forwards/ai-example.txt
+#     servers:
+#       - udp://8.8.8.8
+#     address_family:
+#       ipv6: false

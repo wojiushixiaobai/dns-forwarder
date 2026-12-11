@@ -1,4 +1,4 @@
-package main
+package forwarder
 
 import (
 	"encoding/binary"
@@ -54,15 +54,32 @@ func parseAnswers(t *testing.T, resp []byte) (int, []string) {
 
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	cfg, err := loadConfig("config.yaml")
-	if err != nil {
-		t.Fatalf("config load failed file=config.yaml err=%v", err)
-	}
+	cfg := defaultConfig()
 	srv, err := newServer(cfg, "config.yaml")
 	if err != nil {
 		t.Fatalf("server creation failed err=%v", err)
 	}
 	return srv
+}
+
+func TestTemplateConfig(t *testing.T) {
+	path := filepath.Join("..", "..", "config-example.yaml")
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("template config load failed err=%v", err)
+	}
+	if len(cfg.Forwards) != 0 {
+		t.Fatalf("template forwards mismatch want=0 got=%d", len(cfg.Forwards))
+	}
+	if _, err := newServer(cfg, path); err != nil {
+		t.Fatalf("template server creation failed err=%v", err)
+	}
+	for _, name := range []string{"forward-example.txt", "ai-example.txt"} {
+		_, err := loadForwards([]Forward{{File: filepath.Join("forwards", name), Servers: StringList{"udp://8.8.8.8"}}}, filepath.Join("..", ".."))
+		if err != nil {
+			t.Fatalf("forward example load failed file=%s err=%v", name, err)
+		}
+	}
 }
 
 func TestLogFile(t *testing.T) {
@@ -71,7 +88,9 @@ func TestLogFile(t *testing.T) {
 	if err := setupLogFile(path); err != nil {
 		t.Fatalf("log file setup failed err=%v", err)
 	}
+	logFile := logger.Writer().(*rotatingLog)
 	defer logger.SetOutput(os.Stderr)
+	defer logFile.Close()
 	logInfo("hello-log-file")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -85,7 +104,7 @@ func TestLogFile(t *testing.T) {
 		t.Fatalf("log file setup failed path=empty err=%v", err)
 	}
 
-	if err := setupLogFile("/proc/1/no-such-dir/x.log"); err == nil {
+	if err := setupLogFile(filepath.Join(path, "x.log")); err == nil {
 		t.Fatalf("log file setup mismatch path=unwritable want=error got=success")
 	}
 }

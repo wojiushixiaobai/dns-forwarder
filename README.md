@@ -4,15 +4,18 @@
 
 ## 运行
 
-编辑 `config.yaml`，根据环境设置监听地址、上游和 `log_file`（留空输出到标准错误），然后运行：
+首次运行时复制模板，再根据环境编辑 `config.yaml`：
 
 ```sh
+cp -n config-example.yaml config.yaml
 go run . --config config.yaml --port 5353
 ```
 
 可使用 `--listen` 覆盖监听地址；省略 `--port` 时使用配置端口。构建可执行文件：`go build -o dns-forwarder .`。
 
 运行 `make linux` 交叉编译 Linux amd64、arm64、loong64、riscv64、ppc64le 和 s390x；也可使用 `make amd64` 等命令单独构建。
+
+使用 systemd 时，将 `dns-forwarder.service` 中的 `/path/to/dns-forwarder` 替换为实际目录，再安装服务文件。
 
 ## 配置
 

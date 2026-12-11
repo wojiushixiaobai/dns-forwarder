@@ -6,7 +6,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
 LINUX_ARCHES := amd64 arm64 loong64 riscv64 ppc64le s390x
 
-.PHONY: build test vet run linux $(LINUX_ARCHES) clean install
+.PHONY: build test vet run linux $(LINUX_ARCHES) clean
 
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) .
@@ -28,12 +28,3 @@ $(LINUX_ARCHES):
 
 clean:
 	rm -f $(BINARY) $(addprefix $(BINARY)-,$(LINUX_ARCHES))
-
-install: build
-	install -Dm755 $(BINARY) /data/dns-forwarder/$(BINARY)
-	install -Dm644 config.yaml /data/dns-forwarder/config.yaml
-	cp -r forwards /data/dns-forwarder/
-	install -Dm644 dns-forwarder.service /etc/systemd/system/dns-forwarder.service
-	install -Dm644 dns-forwarder.logrotate /etc/logrotate.d/dns-forwarder
-	@echo "installed to /data/dns-forwarder, unit dns-forwarder.service"
-	@echo "run: systemctl daemon-reload && systemctl enable --now dns-forwarder"

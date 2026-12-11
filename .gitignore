@@ -1,0 +1,4 @@
+/config.yaml
+/logs/
+/forwards/*
+!/forwards/*-example.txt

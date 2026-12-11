@@ -1,0 +1,79 @@
+package forwarder
+
+import (
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+func Run(configPath string, port int, listen string) {
+	cfgPath := configPath
+	if cfgPath == "" {
+		for _, name := range []string{"config.yaml", "config.yml"} {
+			if _, err := os.Stat(name); err == nil {
+				cfgPath = name
+				break
+			}
+		}
+	}
+	if cfgPath == "" {
+		logError("config not found: put config.yaml in current directory or use --config")
+		os.Exit(2)
+	}
+
+	cfg, err := loadConfig(cfgPath)
+	if err != nil {
+		logError("load config failed err=%v", err)
+		os.Exit(2)
+	}
+	if err := setupLogFile(cfg.LogFile); err != nil {
+		logError("open log file failed err=%v", err)
+		os.Exit(2)
+	}
+	srv, err := newServer(cfg, cfgPath)
+	if err != nil {
+		logError("init failed err=%v", err)
+		os.Exit(2)
+	}
+
+	sigHup := make(chan os.Signal, 1)
+	signal.Notify(sigHup, syscall.SIGHUP)
+	go func() {
+		for range sigHup {
+			if err := srv.reload(); err != nil {
+				logError("reload failed err=%v", err)
+			}
+		}
+	}()
+
+	sigStop := make(chan os.Signal, 1)
+	signal.Notify(sigStop, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigStop
+		logInfo("stopping %s", srv.statsString())
+		os.Exit(0)
+	}()
+
+	if port != 0 {
+		srv.cfg.Server.Port = port
+	}
+	if listen != "" {
+		srv.cfg.Server.Listen = listen
+	}
+	logInfo("starting listen=%s:%d config=%s upstream_mode=%s rules=%d udp=%v tcp=%v",
+		srv.cfg.Server.Listen, srv.cfg.Server.Port, cfgPath,
+		srv.cfg.Upstream.Mode, len(srv.rules),
+		srv.cfg.Server.ListenUDP(), srv.cfg.Server.ListenTCP())
+
+	errCh := make(chan error, 2)
+
+	if srv.cfg.Server.ListenUDP() {
+		go func() { errCh <- srv.serveUDP() }()
+	}
+	if srv.cfg.Server.ListenTCP() {
+		go func() { errCh <- srv.serveTCP() }()
+	}
+	err = <-errCh
+	logError("server exited err=%v", err)
+	os.Exit(1)
+}

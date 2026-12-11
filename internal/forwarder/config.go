@@ -1,4 +1,4 @@
-package main
+package forwarder
 
 import (
 	"fmt"
@@ -126,6 +126,7 @@ func defaultConfig() *Config {
 		Upstream: UpstreamConfig{Mode: "auto", Servers: []string{"udp://223.5.5.5", "udp://114.114.114.114"}, Timeout: 2, Retries: 1},
 		Cache:    CacheConfig{Enabled: true, MaxSize: 10000, MinTTL: 0, MaxTTL: 86400, NegativeTTL: 60},
 		LogLevel: "info",
+		LogFile:  "logs/dns-forwarder.log",
 	}
 }
 
