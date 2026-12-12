@@ -323,7 +323,7 @@ func TestForwardRouting(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("x.a.com\n"), 0644)
 	cfgText := "server:\n  listen: 127.0.0.1\n  port: 5353\n" +
 		"upstream:\n  mode: static\n  servers: [\"tcp://" + fakeDefault + "\"]\n  timeout: 2\n  retries: 1\n" +
-		"cache:\n  enabled: true\n  max_size: 100\n  min_ttl: 0\n  max_ttl: 3600\n  negative_ttl: 60\n" +
+		"cache:\n  enabled: true\n  max_size: 100\n  max_ttl: 86400\n  negative_ttl: 60\n" +
 		"forwards:\n" +
 		"  - file: a.txt\n    servers: [\"tcp://" + fakeA + "\"]\n" +
 		"  - file: b.txt\n    servers: [\"tcp://" + fakeB + "\", \"udp://" + fakeB + "\"]\n"
@@ -364,7 +364,7 @@ func TestForwardRouting(t *testing.T) {
 }
 
 func TestCacheAging(t *testing.T) {
-	c := newCache(CacheConfig{Enabled: true, MaxSize: 10, MinTTL: 0, MaxTTL: 3600, NegativeTTL: 60})
+	c := newCache(CacheConfig{Enabled: true, MaxSize: 10, NegativeTTL: 60})
 	key := cacheKey{Name: "example.com", Type: 1, Upstream: "223.5.5.5"}
 	ans := []*RR{{Name: "example.com", Type: 1, Class: 1, TTL: 100, RData: net.ParseIP("1.2.3.4").To4()}}
 	c.Put(key, 0, ans, nil)

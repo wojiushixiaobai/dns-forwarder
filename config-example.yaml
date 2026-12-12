@@ -19,8 +19,7 @@ upstream:
 cache:
   enabled: true
   max_size: 10000
-  min_ttl: 60
-  max_ttl: 86400
+  # max_ttl: 86400
   negative_ttl: 60
   serve_stale: false
 

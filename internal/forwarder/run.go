@@ -30,11 +30,18 @@ func Run(configPath string, port int, listen string) {
 		logError("open log file failed err=%v", err)
 		os.Exit(2)
 	}
+	if port != 0 {
+		cfg.Server.Port = port
+	}
+	if listen != "" {
+		cfg.Server.Listen = listen
+	}
 	srv, err := newServer(cfg, cfgPath)
 	if err != nil {
 		logError("init failed err=%v", err)
 		os.Exit(2)
 	}
+	ruleCount := len(srv.rules)
 
 	sigHup := make(chan os.Signal, 1)
 	signal.Notify(sigHup, syscall.SIGHUP)
@@ -54,23 +61,17 @@ func Run(configPath string, port int, listen string) {
 		os.Exit(0)
 	}()
 
-	if port != 0 {
-		srv.cfg.Server.Port = port
-	}
-	if listen != "" {
-		srv.cfg.Server.Listen = listen
-	}
 	logInfo("starting listen=%s:%d config=%s upstream_mode=%s rules=%d udp=%v tcp=%v",
-		srv.cfg.Server.Listen, srv.cfg.Server.Port, cfgPath,
-		srv.cfg.Upstream.Mode, len(srv.rules),
-		srv.cfg.Server.ListenUDP(), srv.cfg.Server.ListenTCP())
+		cfg.Server.Listen, cfg.Server.Port, cfgPath,
+		cfg.Upstream.Mode, ruleCount,
+		cfg.Server.ListenUDP(), cfg.Server.ListenTCP())
 
 	errCh := make(chan error, 2)
 
-	if srv.cfg.Server.ListenUDP() {
+	if cfg.Server.ListenUDP() {
 		go func() { errCh <- srv.serveUDP() }()
 	}
-	if srv.cfg.Server.ListenTCP() {
+	if cfg.Server.ListenTCP() {
 		go func() { errCh <- srv.serveTCP() }()
 	}
 	err = <-errCh

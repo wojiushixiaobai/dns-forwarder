@@ -93,7 +93,7 @@ func serverWithPerForwardAF(t *testing.T) *Server {
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("x.example.com\n"), 0644)
 	cfgText := "server:\n  listen: 127.0.0.1\n  port: 5353\n" +
 		"upstream:\n  mode: static\n  servers: [\"tcp://" + fake + "\"]\n  timeout: 2\n  retries: 1\n" +
-		"cache:\n  enabled: true\n  max_size: 100\n  min_ttl: 0\n  max_ttl: 3600\n  negative_ttl: 60\n" +
+		"cache:\n  enabled: true\n  max_size: 100\n  max_ttl: 86400\n  negative_ttl: 60\n" +
 		"forwards:\n" +
 		"  - file: a.txt\n    servers: [\"tcp://" + fake + "\"]\n" +
 		"    address_family:\n      ipv6: false\n" +

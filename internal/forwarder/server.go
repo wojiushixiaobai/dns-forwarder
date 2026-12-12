@@ -44,15 +44,21 @@ func newServer(cfg *Config, path string) (*Server, error) {
 }
 
 func (s *Server) infof(format string, args ...any) {
-	if lvl := strings.ToLower(s.cfg.LogLevel); lvl == "info" || lvl == "debug" {
+	if lvl := strings.ToLower(s.config().LogLevel); lvl == "info" || lvl == "debug" {
 		logLine("INFO", format, args...)
 	}
 }
 
 func (s *Server) debugf(format string, args ...any) {
-	if strings.ToLower(s.cfg.LogLevel) == "debug" {
+	if strings.ToLower(s.config().LogLevel) == "debug" {
 		logLine("DEBUG", format, args...)
 	}
+}
+
+func (s *Server) config() *Config {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg
 }
 
 func (s *Server) errorf(format string, args ...any) {
@@ -60,9 +66,12 @@ func (s *Server) errorf(format string, args ...any) {
 }
 
 func (s *Server) upstreamServers() []UpstreamServer {
+	s.mu.RLock()
 	mode := strings.ToLower(s.cfg.Upstream.Mode)
+	defaultUpstream := s.defaultUpstream
+	s.mu.RUnlock()
 	if mode == "static" || mode == "" {
-		return s.defaultUpstream
+		return defaultUpstream
 	}
 	s.upstreamMu.Lock()
 	defer s.upstreamMu.Unlock()
@@ -82,7 +91,7 @@ func (s *Server) upstreamServers() []UpstreamServer {
 	if len(s.upstreamCache) > 0 {
 		return s.upstreamCache
 	}
-	return s.defaultUpstream
+	return defaultUpstream
 }
 
 func (s *Server) findForward(qname string) *ForwardRule {
@@ -98,6 +107,10 @@ func (s *Server) findForward(qname string) *ForwardRule {
 }
 
 func (s *Server) handle(data []byte, client string) []byte {
+	return s.handleNetwork(data, client, "udp")
+}
+
+func (s *Server) handleNetwork(data []byte, client, network string) []byte {
 	q, err := parseQuery(data)
 	if err != nil {
 		s.errorf("parse failed client=%s err=%v", client, err)
@@ -112,51 +125,111 @@ func (s *Server) handle(data []byte, client string) []byte {
 			s.debugf("blocked qname=%s qtype=%s forward=%s", q.QName, typeName(q.QType), rule.Source)
 			return buildResponse(q.ID, q.QName, q.QType, q.QClass, nil, nil, 0, false)
 		}
-		return s.forwardWithCache(q, data, rule.Servers, rule.Timeout, rule.Retries, rule.AddressFamily)
+		return s.forwardWithCache(q, data, rule.Servers, rule.Timeout, rule.Retries, rule.AddressFamily, network)
 	}
-	return s.forwardWithCache(q, data, s.upstreamServers(), s.cfg.Upstream.Timeout, s.cfg.Upstream.Retries, AddressFamilyConfig{})
+	cfg := s.config()
+	return s.forwardWithCache(q, data, s.upstreamServers(), cfg.Upstream.Timeout, cfg.Upstream.Retries, AddressFamilyConfig{}, network)
 }
 
-func (s *Server) forwardWithCache(q *Query, data []byte, servers []UpstreamServer, timeoutSec float64, retries int, af AddressFamilyConfig) []byte {
+func (s *Server) forwardWithCache(q *Query, data []byte, servers []UpstreamServer, timeoutSec float64, retries int, af AddressFamilyConfig, network string) []byte {
 	raws := make([]string, len(servers))
 	for i, u := range servers {
 		raws[i] = u.Raw
 	}
-	key := cacheKey{Name: q.QName, Type: q.QType, Upstream: strings.Join(raws, ",")}
-	if hit := s.cache.Get(key); hit != nil {
+	key := cacheKey{Name: q.QName, Type: q.QType, Upstream: strings.Join(raws, ","), Query: fmt.Sprintf("%s:%t:%t:", network, af.AllowIPv4(), af.AllowIPv6()) + string(data[2:])}
+	s.mu.RLock()
+	cache := s.cache
+	s.mu.RUnlock()
+	hit := cache.lookup(key, true)
+	if hit != nil && !hit.Stale {
 		s.cacheHits.Add(1)
-		return buildResponse(q.ID, q.QName, q.QType, q.QClass, hit.Answers, hit.Authority, hit.RCode, false)
+		binary.BigEndian.PutUint16(hit.Packet, q.ID)
+		return hit.Packet
 	}
-	resp := s.forwardQuery(data, servers, timeoutSec, retries)
-	if resp == nil {
-		return buildResponse(q.ID, q.QName, q.QType, q.QClass, nil, nil, 2, false)
-	}
-
-	if _, answers, authority, err := parseResponse(resp); err == nil {
-		filteredAns := af.filterRRs(answers)
-		filteredAuth := af.filterRRs(authority)
-		s.cache.Put(key, rcodeOf(resp), filteredAns, filteredAuth)
-		s.fwdCnt.Add(1)
-		if len(filteredAns) != len(answers) || len(filteredAuth) != len(authority) {
-			return buildResponse(q.ID, q.QName, q.QType, q.QClass,
-				filteredAns, filteredAuth, rcodeOf(resp), false)
+	result := s.queryUpstreams(q, data, servers, timeoutSec, retries)
+	if !result.successful() {
+		if hit != nil {
+			// Refresh may have crossed the stale deadline or another request may have updated the cache.
+			if current := cache.Get(key); current != nil {
+				s.cacheHits.Add(1)
+				binary.BigEndian.PutUint16(current.Packet, q.ID)
+				return current.Packet
+			}
 		}
-	} else {
-		s.errorf("cache parse failed err=%v", err)
-		s.fwdCnt.Add(1)
+		if result == nil {
+			return buildResponse(q.ID, q.QName, q.QType, q.QClass, nil, nil, 2, false)
+		}
 	}
-	return resp
+	s.fwdCnt.Add(1)
+	var previous *cacheEntry
+	if hit != nil {
+		previous = hit.entry
+	}
+	return result.updateCache(q, cache, key, previous, af)
+}
+
+func (result *upstreamResponse) successful() bool {
+	return result != nil && result.packet[2]&0x02 == 0 && (result.rcode == 0 || result.rcode == 3)
+}
+
+func (result *upstreamResponse) updateCache(q *Query, cache *Cache, key cacheKey, previous *cacheEntry, af AddressFamilyConfig) []byte {
+	answers := af.filterRRs(result.answers)
+	authority := af.filterRRs(result.authority)
+	filtered := len(answers) != len(result.answers) || len(authority) != len(result.authority)
+	if result.successful() {
+		var ent *cacheEntry
+		if !filtered {
+			ent = cache.packetEntry(key, result.packet)
+		}
+		if previous != nil || ent != nil {
+			cache.replacePacket(key, previous, ent)
+		}
+	}
+	if filtered {
+		if cache.enabled && cache.maxTTL > 0 {
+			answers = cache.copyRRs(answers)
+			authority = cache.copyRRs(authority)
+		}
+		return buildResponse(q.ID, q.QName, q.QType, q.QClass, answers, authority, result.rcode, false)
+	}
+	return result.packet
+}
+
+type upstreamResponse struct {
+	packet             []byte
+	answers, authority []*RR
+	rcode              int
+}
+
+func validateResponse(q *Query, data, resp []byte) *upstreamResponse {
+	r, answers, authority, err := parseResponse(resp)
+	if err != nil || resp[2]&0x80 == 0 || resp[2]&0x78 != data[2]&0x78 ||
+		r.ID != q.ID || r.QName != q.QName || r.QType != q.QType || r.QClass != q.QClass {
+		return nil
+	}
+	return &upstreamResponse{resp, answers, authority, int(r.extRCode)<<4 | rcodeOf(resp)}
 }
 
 func (s *Server) forwardQuery(data []byte, parsed []UpstreamServer, timeoutSec float64, retries int) []byte {
+	q, err := parseQuery(data)
+	if err != nil {
+		return nil
+	}
+	if result := s.queryUpstreams(q, data, parsed, timeoutSec, retries); result != nil {
+		return result.packet
+	}
+	return nil
+}
+
+func (s *Server) queryUpstreams(q *Query, data []byte, parsed []UpstreamServer, timeoutSec float64, retries int) *upstreamResponse {
 	if len(parsed) == 0 {
 		return nil
 	}
 	if timeoutSec <= 0 {
-		timeoutSec = s.cfg.Upstream.Timeout
+		timeoutSec = s.config().Upstream.Timeout
 	}
 	if retries < 1 {
-		retries = s.cfg.Upstream.Retries
+		retries = s.config().Upstream.Retries
 	}
 	timeout := time.Duration(timeoutSec * float64(time.Second))
 	retries = max(1, retries)
@@ -164,8 +237,8 @@ func (s *Server) forwardQuery(data []byte, parsed []UpstreamServer, timeoutSec f
 	for i, u := range parsed {
 		raws[i] = u.Raw
 	}
-	ch := make(chan []byte, len(parsed))
 	var wg sync.WaitGroup
+	ch := make(chan *upstreamResponse, len(parsed))
 	for _, up := range parsed {
 		wg.Add(1)
 		go func(up UpstreamServer) {
@@ -177,36 +250,36 @@ func (s *Server) forwardQuery(data []byte, parsed []UpstreamServer, timeoutSec f
 				} else {
 					resp = s.forwardUDP(data, up, timeout)
 				}
-				if resp != nil {
-					ch <- resp
+				if result := validateResponse(q, data, resp); result != nil {
+					ch <- result
 					return
 				}
 			}
 		}(up)
 	}
-	done := make(chan struct{})
 	go func() {
 		wg.Wait()
-		close(done)
+		close(ch)
 	}()
 
 	deadline := time.After(time.Duration(retries)*timeout + 500*time.Millisecond)
-	var firstServfail []byte
+	var firstServfail *upstreamResponse
 	for {
 		select {
-		case resp := <-ch:
-			if rcodeOf(resp) != 2 {
+		case resp, ok := <-ch:
+			if !ok {
+				if firstServfail != nil {
+					return firstServfail
+				}
+				s.errorf("upstream failed servers=%v", raws)
+				return nil
+			}
+			if resp.rcode != 2 {
 				return resp
 			}
 			if firstServfail == nil {
 				firstServfail = resp
 			}
-		case <-done:
-			if firstServfail != nil {
-				return firstServfail
-			}
-			s.errorf("upstream failed servers=%v", raws)
-			return nil
 		case <-deadline:
 			if firstServfail != nil {
 				return firstServfail
@@ -282,7 +355,8 @@ func readFull(conn net.Conn, buf []byte) (int, error) {
 }
 
 func (s *Server) serveUDP() error {
-	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(s.cfg.Server.Listen, fmt.Sprint(s.cfg.Server.Port)))
+	cfg := s.config()
+	addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(cfg.Server.Listen, fmt.Sprint(cfg.Server.Port)))
 	if err != nil {
 		return err
 	}
@@ -291,8 +365,11 @@ func (s *Server) serveUDP() error {
 		return err
 	}
 	defer conn.Close()
+	s.mu.RLock()
+	ruleCount := len(s.rules)
+	s.mu.RUnlock()
 	s.infof("listening udp=%s rules=%d upstream_mode=%s cache=%v",
-		conn.LocalAddr(), len(s.rules), s.cfg.Upstream.Mode, s.cfg.Cache.Enabled)
+		conn.LocalAddr(), ruleCount, cfg.Upstream.Mode, cfg.Cache.Enabled)
 	buf := make([]byte, 65535)
 	for {
 		n, client, err := conn.ReadFromUDP(buf)
@@ -309,7 +386,8 @@ func (s *Server) serveUDP() error {
 }
 
 func (s *Server) serveTCP() error {
-	ln, err := net.Listen("tcp", net.JoinHostPort(s.cfg.Server.Listen, fmt.Sprint(s.cfg.Server.Port)))
+	cfg := s.config()
+	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.Server.Listen, fmt.Sprint(cfg.Server.Port)))
 	if err != nil {
 		return err
 	}
@@ -340,7 +418,7 @@ func (s *Server) handleTCPConn(conn net.Conn) {
 		if _, err := readFull(conn, data); err != nil {
 			return
 		}
-		resp := s.handle(data, conn.RemoteAddr().String())
+		resp := s.handleNetwork(data, conn.RemoteAddr().String(), "tcp")
 		if resp == nil {
 			return
 		}
@@ -369,15 +447,17 @@ func (s *Server) reload() error {
 	s.cfg = cfg
 	s.rules = rules
 	s.defaultUpstream = defUp
-	s.mu.Unlock()
-	s.cache.Clear()
 	s.cache = newCache(cfg.Cache)
+	s.mu.Unlock()
 	s.infof("config reloaded rules=%d cache=cleared", len(rules))
 	return nil
 }
 
 func (s *Server) statsString() string {
-	size, hits, misses, ev := s.cache.Stats()
+	s.mu.RLock()
+	cache := s.cache
+	s.mu.RUnlock()
+	size, hits, misses, ev := cache.Stats()
 	return fmt.Sprintf("queries=%d forwarded=%d cache_hit=%d blocked=%d cache={size=%d hits=%d misses=%d evictions=%d}",
 		s.queries.Load(), s.fwdCnt.Load(), s.cacheHits.Load(), s.blocked.Load(), size, hits, misses, ev)
 }

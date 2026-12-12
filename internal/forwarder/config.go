@@ -89,7 +89,6 @@ type UpstreamConfig struct {
 type CacheConfig struct {
 	Enabled     bool `yaml:"enabled" json:"enabled"`
 	MaxSize     int  `yaml:"max_size" json:"max_size"`
-	MinTTL      int  `yaml:"min_ttl" json:"min_ttl"`
 	MaxTTL      int  `yaml:"max_ttl" json:"max_ttl"`
 	NegativeTTL int  `yaml:"negative_ttl" json:"negative_ttl"`
 	ServeStale  bool `yaml:"serve_stale" json:"serve_stale"`
@@ -124,13 +123,16 @@ func defaultConfig() *Config {
 	return &Config{
 		Server:   ServerConfig{Listen: "0.0.0.0", Port: 53},
 		Upstream: UpstreamConfig{Mode: "auto", Servers: []string{"udp://223.5.5.5", "udp://114.114.114.114"}, Timeout: 2, Retries: 1},
-		Cache:    CacheConfig{Enabled: true, MaxSize: 10000, MinTTL: 0, MaxTTL: 86400, NegativeTTL: 60},
+		Cache:    CacheConfig{Enabled: true, MaxSize: 10000, NegativeTTL: 60},
 		LogLevel: "info",
 		LogFile:  "logs/dns-forwarder.log",
 	}
 }
 
 func (c *Config) validate(configPath string) error {
+	if c.Cache.MaxTTL < 0 {
+		return fmt.Errorf("cache.max_ttl invalid: %d (expected non-negative seconds)", c.Cache.MaxTTL)
+	}
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		return fmt.Errorf("server.port invalid: %d", c.Server.Port)
 	}

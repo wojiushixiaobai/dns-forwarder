@@ -33,7 +33,12 @@ func encodeName(name string) []byte {
 }
 
 func decodeName(data []byte, off int) (string, int, error) {
+	return readName(data, off, nil)
+}
+
+func readName(data []byte, off int, wire *[]byte) (string, int, error) {
 	var labels []string
+	size := 1
 	jumped := false
 	nextOff := off
 	seen := map[int]bool{}
@@ -43,6 +48,9 @@ func decodeName(data []byte, off int) (string, int, error) {
 		}
 		ln := int(data[off])
 		if ln == 0 {
+			if wire != nil {
+				*wire = append(*wire, 0)
+			}
 			if !jumped {
 				nextOff = off + 1
 			}
@@ -71,7 +79,15 @@ func decodeName(data []byte, off int) (string, int, error) {
 		if off+ln > len(data) {
 			return "", 0, fmt.Errorf("label truncated")
 		}
-		labels = append(labels, string(data[off:off+ln]))
+		size += ln + 1
+		if size > 255 {
+			return "", 0, fmt.Errorf("name too long")
+		}
+		if wire != nil {
+			*wire = append(*wire, data[off-1:off+ln]...)
+		} else {
+			labels = append(labels, string(data[off:off+ln]))
+		}
 		off += ln
 	}
 	return strings.Join(labels, "."), nextOff, nil
@@ -86,11 +102,12 @@ type RR struct {
 }
 
 type Query struct {
-	ID     uint16
-	QName  string
-	QType  uint16
-	QClass uint16
-	QDOff  int
+	ID       uint16
+	QName    string
+	QType    uint16
+	QClass   uint16
+	QDOff    int
+	extRCode byte
 }
 
 func parseQuery(data []byte) (*Query, error) {
@@ -136,8 +153,83 @@ func parseRR(data []byte, off int) (*RR, int, error) {
 	if off+rdlen > len(data) {
 		return nil, 0, fmt.Errorf("rdata truncated")
 	}
-	rr.RData = append([]byte(nil), data[off:off+rdlen]...)
+	rr.RData, err = expandRData(data, off, rdlen, rr.Type)
+	if err != nil {
+		return nil, 0, err
+	}
 	return rr, off + rdlen, nil
+}
+
+// Expand names while their compression pointers still refer to the original packet.
+func expandRData(data []byte, off, length int, typ uint16) ([]byte, error) {
+	end := off + length
+	pos := off
+	var out []byte
+	copyBytes := func(n int) error {
+		if n < 0 || pos+n > end {
+			return fmt.Errorf("rdata truncated")
+		}
+		out = append(out, data[pos:pos+n]...)
+		pos += n
+		return nil
+	}
+	copyName := func() error {
+		_, next, err := readName(data, pos, &out)
+		if err != nil {
+			return err
+		}
+		if next > end {
+			return fmt.Errorf("rdata name truncated")
+		}
+		pos = next
+		return nil
+	}
+
+	var prefix, names, suffix int
+	switch typ {
+	case 2, 3, 4, 5, 7, 8, 9, 12, 39: // single domain name
+		names = 1
+	case 6: // SOA: two names followed by five uint32 values
+		names, suffix = 2, 20
+	case 14, 17: // MINFO, RP
+		names = 2
+	case 15, 18, 21, 36: // MX, AFSDB, RT, KX
+		prefix, names = 2, 1
+	case 26: // PX
+		prefix, names = 2, 2
+	case 33: // SRV
+		prefix, names = 6, 1
+	case 35: // NAPTR: order, preference, three character strings, replacement
+		if err := copyBytes(4); err != nil {
+			return nil, err
+		}
+		for i := 0; i < 3; i++ {
+			if pos >= end {
+				return nil, fmt.Errorf("rdata truncated")
+			}
+			if err := copyBytes(1 + int(data[pos])); err != nil {
+				return nil, err
+			}
+		}
+		names = 1
+	default:
+		return append([]byte(nil), data[off:end]...), nil
+	}
+	if err := copyBytes(prefix); err != nil {
+		return nil, err
+	}
+	for i := 0; i < names; i++ {
+		if err := copyName(); err != nil {
+			return nil, err
+		}
+	}
+	if err := copyBytes(suffix); err != nil {
+		return nil, err
+	}
+	if pos != end {
+		return nil, fmt.Errorf("unexpected rdata length")
+	}
+	return out, nil
 }
 
 func parseResponse(data []byte) (*Query, []*RR, []*RR, error) {
@@ -162,6 +254,19 @@ func parseResponse(data []byte) (*Query, []*RR, []*RR, error) {
 			return nil, nil, nil, err
 		}
 		authority, off = append(authority, rr), n
+	}
+	for i := 0; i < int(binary.BigEndian.Uint16(data[10:12])); i++ {
+		rr, n, err := parseRR(data, off)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if rr.Type == 41 {
+			q.extRCode = byte(rr.TTL >> 24)
+		}
+		off = n
+	}
+	if off != len(data) {
+		return nil, nil, nil, fmt.Errorf("unexpected trailing response data")
 	}
 	return q, answers, authority, nil
 }
